@@ -285,17 +285,18 @@ def make_request(job):
 
 def generate(job):
     n = int(job["issue_number"])
-    lm_ticket, _ = server_json("/lm", "POST", make_request(job))
-    lm_id = lm_ticket.get("id")
-    if not lm_id: raise RuntimeError("ACE-Step /lm did not return a job id: " + repr(lm_ticket))
-    print("ACE_LM_JOB:" + str(n) + ":" + str(lm_id), flush=True)
-    wait_server_job(lm_id)
-    enriched, _ = server_json("/job?id=" + urllib.parse.quote(str(lm_id)) + "&result=1")
-    if not isinstance(enriched, list) or not enriched: raise RuntimeError("ACE-Step /lm returned an empty result.")
     if job.get("cover_url_encrypted"):
+        # ACE-Step cover tasks bypass the 5Hz LM and go directly to DiT with src_audio.
         cover_path = download_magicode_cover(job["cover_url_encrypted"], n, job.get("cover_filename", "source.wav"))
-        synth_ticket, _ = server_synth_with_cover(enriched, cover_path)
+        synth_ticket, _ = server_synth_with_cover(make_request(job), cover_path)
     else:
+        lm_ticket, _ = server_json("/lm", "POST", make_request(job))
+        lm_id = lm_ticket.get("id")
+        if not lm_id: raise RuntimeError("ACE-Step /lm did not return a job id: " + repr(lm_ticket))
+        print("ACE_LM_JOB:" + str(n) + ":" + str(lm_id), flush=True)
+        wait_server_job(lm_id)
+        enriched, _ = server_json("/job?id=" + urllib.parse.quote(str(lm_id)) + "&result=1")
+        if not isinstance(enriched, list) or not enriched: raise RuntimeError("ACE-Step /lm returned an empty result.")
         reference_path = None
         if job.get("reference_audio_url"):
             reference_path = download_reference_audio(job["reference_audio_url"], n)
