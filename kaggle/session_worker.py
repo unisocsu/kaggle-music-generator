@@ -278,7 +278,7 @@ def make_request(job):
     if not 1 <= inference_steps <= 32: raise ValueError("inference_steps must be between 1 and 32")
     prompt = str(job.get("prompt") or "").strip()
     caption = (f"Genre: {genre}. " if genre else "") + prompt
-    is_cover = bool(job.get("cover_url_encrypted"))
+    is_cover = bool(job.get("cover_url") or job.get("cover_url_encrypted"))
     strength = float(job.get("cover_strength", 0.7))
     if not 0.0 <= strength <= 1.0: raise ValueError("cover_strength must be between 0 and 1")
     return {
@@ -292,9 +292,12 @@ def make_request(job):
 
 def generate(job):
     n = int(job["issue_number"])
-    if job.get("cover_url_encrypted"):
-        # ACE-Step cover tasks bypass the 5Hz LM and go directly to DiT with src_audio.
-        cover_path = download_magicode_cover(job["cover_url_encrypted"], n, job.get("cover_filename", "source.wav"))
+    if job.get("cover_url") or job.get("cover_url_encrypted"):
+        # New uploads are stored in this repository; retain encrypted Magicode links for older queued jobs.
+        if job.get("cover_url"):
+            cover_path = download_reference_audio(job["cover_url"], n)
+        else:
+            cover_path = download_magicode_cover(job["cover_url_encrypted"], n, job.get("cover_filename", "source.wav"))
         synth_ticket, _ = server_synth_with_cover(make_request(job), cover_path)
     else:
         lm_ticket, _ = server_json("/lm", "POST", make_request(job))
