@@ -4,6 +4,7 @@ Kaggle only performs anonymous GET requests to public Issues. GitHub Actions
 watches Kaggle logs and performs all authenticated GitHub writes.
 """
 import argparse, json, os, re, subprocess, sys, time, traceback, urllib.error, urllib.parse, urllib.request
+import base64, hashlib
 from pathlib import Path
 
 API_BASE = "https://api.github.com/repos/{repo}/issues"
@@ -68,6 +69,44 @@ def server_json(path, method="GET", payload=None, timeout=120):
     body, headers = request(SERVER + path, method, payload, timeout=timeout)
     return json.loads(body.decode("utf-8")), headers
 
+def decrypt_magicode_url(token):
+    key_text = os.environ.get("MAGICODE_COVER_KEY", "")
+    if len(key_text) < 16:
+        raise RuntimeError("Kaggle secret MAGICODE_COVER_KEY is missing or too short")
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except Exception as exc:
+        raise RuntimeError("Python cryptography package is required for encrypted Cover links: " + str(exc))
+    raw = base64.b64decode(str(token), validate=True)
+    if len(raw) < 29:
+        raise ValueError("Encrypted Cover link is malformed")
+    key = hashlib.sha256(key_text.encode("utf-8")).digest()
+    url = AESGCM(key).decrypt(raw[:12], raw[12:], None).decode("utf-8")
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname != "send.magicode.me" or not re.fullmatch(r"/send-file/file/[a-f0-9]{40}/view", parsed.path):
+        raise ValueError("Decrypted Cover link is not a valid Magicode file URL")
+    return url
+
+
+def download_magicode_cover(encrypted_url, issue_number, filename="cover-source"):
+    url = decrypt_magicode_url(encrypted_url)
+    req = urllib.request.Request(url, headers={"User-Agent": "kaggle-music-generator/1.0"})
+    with urllib.request.urlopen(req, timeout=180) as response:
+        data = response.read(100 * 1024 * 1024 + 1)
+        content_type = response.headers.get("Content-Type", "").lower()
+        final_url = response.geturl()
+    if len(data) < 1024 or len(data) > 100 * 1024 * 1024:
+        raise ValueError("Downloaded Magicode Cover audio has an invalid size")
+    if "text/html" in content_type or data.lstrip().lower().startswith((b"<!doctype html", b"<html")):
+        raise RuntimeError("Magicode /view returned an HTML page, not the audio bytes; download endpoint needs to be identified")
+    suffix = Path(filename).suffix.lower()
+    if suffix not in (".mp3", ".wav", ".flac", ".m4a", ".aac"):
+        suffix = ".wav"
+    target = OUTPUT / f"cover-source-{issue_number}{suffix}"
+    target.write_bytes(data)
+    return target
+
+
 def download_reference_audio(url, issue_number):
     """Download only reference samples stored in this repository's public upload folder."""
     parsed = urllib.parse.urlparse(str(url or ""))
@@ -85,6 +124,30 @@ def download_reference_audio(url, issue_number):
     target = OUTPUT / f"reference-{issue_number}{suffix}"
     target.write_bytes(data)
     return target
+
+
+def server_synth_with_cover(payload, audio_path, timeout=180):
+    """Submit ACE-Step cover request with the original song as src_audio."""
+    boundary = "----AceStepCover" + __import__("secrets").token_hex(16)
+    request_json = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    filename = audio_path.name.replace('"', "")
+    audio = audio_path.read_bytes()
+    body = (
+        f"--{boundary}\\r\\n"
+        'Content-Disposition: form-data; name="request"; filename="request.json"\\r\\n'
+        "Content-Type: application/json\\r\\n\\r\\n"
+    ).encode("utf-8") + request_json + (
+        f"\\r\\n--{boundary}\\r\\n"
+        f'Content-Disposition: form-data; name="src_audio"; filename="{filename}"\\r\\n'
+        "Content-Type: application/octet-stream\\r\\n\\r\\n"
+    ).encode("utf-8") + audio + f"\\r\\n--{boundary}--\\r\\n".encode("utf-8")
+    req = urllib.request.Request(
+        SERVER + "/synth", data=body, method="POST",
+        headers={"Content-Type": "multipart/form-data; boundary=" + boundary,
+                 "Content-Length": str(len(body)), "User-Agent": "kaggle-music-session"}
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8")), response.headers
 
 
 def server_synth_with_reference(payload, audio_path, timeout=120):
@@ -208,8 +271,11 @@ def make_request(job):
     if not 1 <= inference_steps <= 32: raise ValueError("inference_steps must be between 1 and 32")
     prompt = str(job.get("prompt") or "").strip()
     caption = (f"Genre: {genre}. " if genre else "") + prompt
+    is_cover = bool(job.get("cover_url_encrypted"))
+    strength = float(job.get("cover_strength", 0.7))
+    if not 0.0 <= strength <= 1.0: raise ValueError("cover_strength must be between 0 and 1")
     return {
-        "task_type": "text2music", "caption": caption[:2000],
+        "task_type": "cover" if is_cover else "text2music", "audio_cover_strength": strength if is_cover else 0.0, "caption": caption[:2000],
         "lyrics": lyrics[:12000], "duration": duration, "vocal_language": language, "seed": seed,
         "lm_batch_size": 1, "synth_batch_size": 1, "inference_steps": inference_steps, "shift": 3.0,
         "solver": "euler", "output_format": "mp3", "mp3_bitrate": 192, "lm_mode": "generate",
@@ -226,13 +292,17 @@ def generate(job):
     wait_server_job(lm_id)
     enriched, _ = server_json("/job?id=" + urllib.parse.quote(str(lm_id)) + "&result=1")
     if not isinstance(enriched, list) or not enriched: raise RuntimeError("ACE-Step /lm returned an empty result.")
-    reference_path = None
-    if job.get("reference_audio_url"):
-        reference_path = download_reference_audio(job["reference_audio_url"], n)
-    if reference_path:
-        synth_ticket, _ = server_synth_with_reference(enriched, reference_path)
+    if job.get("cover_url_encrypted"):
+        cover_path = download_magicode_cover(job["cover_url_encrypted"], n, job.get("cover_filename", "source.wav"))
+        synth_ticket, _ = server_synth_with_cover(enriched, cover_path)
     else:
-        synth_ticket, _ = server_json("/synth", "POST", enriched)
+        reference_path = None
+        if job.get("reference_audio_url"):
+        reference_path = download_reference_audio(job["reference_audio_url"], n)
+        if reference_path:
+            synth_ticket, _ = server_synth_with_reference(enriched, reference_path)
+        else:
+            synth_ticket, _ = server_json("/synth", "POST", enriched)
     synth_id = synth_ticket.get("id")
     if not synth_id: raise RuntimeError("ACE-Step /synth did not return a job id: " + repr(synth_ticket))
     print("ACE_SYNTH_JOB:" + str(n) + ":" + str(synth_id), flush=True)
