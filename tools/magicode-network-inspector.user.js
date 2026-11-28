@@ -33,8 +33,9 @@
 
   function safeText(value) {
     return String(value ?? "")
+      .replace(/"(keyUpload|keyFile|authorization|token|secret|password|api[_-]?key)"\s*:\s*"[^"]*"/ig, '"$1":"[redacted]"')
       .replace(/(authorization\s*[:=]\s*)([^\s,;]+)/ig, "$1[redacted]")
-      .replace(/(token|secret|password|api[_-]?key)(\s*[:=]\s*)([^\s&,;]+)/ig, "$1$2[redacted]")
+      .replace(/(keyUpload|keyFile|token|secret|password|api[_-]?key)(\s*[:=]\s*)([^\s&,;]+)/ig, "$1$2[redacted]")
       .slice(0, MAX_RESPONSE_CHARS);
   }
 
@@ -207,10 +208,14 @@
   });
   window.addEventListener("DOMContentLoaded", () => recordPageState("DOMContentLoaded"), { once: true });
   window.addEventListener("load", () => recordPageState("load"), { once: true });
+  let lastPageSignature = "";
   const pageObserver = new MutationObserver(() => {
-    if (document.body?.innerText?.match(/https?:\\/\\//i) || document.querySelector("a[href]")) {
+    const bodyText = (document.body?.innerText || "").trim().slice(0, 1200);
+    const linkText = [...(document.querySelectorAll("a[href]"))].map(a => a.href + "|" + (a.innerText || a.textContent || "")).join("\\n").slice(0, 3000);
+    const signature = location.href + "|" + bodyText + "|" + linkText;
+    if (signature !== lastPageSignature) {
+      lastPageSignature = signature;
       recordPageState("DOM updated");
-      pageObserver.disconnect();
     }
   });
   const observerStart = setInterval(() => {
