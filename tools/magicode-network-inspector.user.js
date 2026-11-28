@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Magicode Upload Network Inspector
 // @namespace    https://github.com/unisocsu/kaggle-music-generator
-// @version      1.0.0
+// @version      1.1.0
 // @description  Inspect Magicode upload request metadata and response URLs without recording file contents or credentials.
 // @match        https://send.magicode.me/*
 // @run-at       document-start
@@ -11,7 +11,9 @@
 (() => {
   "use strict";
 
-  const entries = [];
+  const STORAGE_KEY = "magicode-network-inspector-v2";
+  let entries = [];
+  try { entries = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || "[]"); } catch { entries = []; }
   let enabled = true;
   let panel;
   let output;
@@ -56,6 +58,7 @@
     if (!enabled) return;
     entries.push({ time: new Date().toISOString(), ...entry });
     if (entries.length > 200) entries.shift();
+    try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(entries)); } catch {}
     render();
   }
 
@@ -92,7 +95,7 @@
       if (typeof GM_setClipboard === "function") GM_setClipboard(text);
       else navigator.clipboard?.writeText(text);
     });
-    makeButton("Clear", () => { entries.length = 0; render(); });
+    makeButton("Clear", () => { entries.length = 0; try { sessionStorage.removeItem(STORAGE_KEY); } catch {} render(); });
     makeButton("Hide", () => { panel.remove(); panel = null; output = null; });
     output = document.createElement("pre");
     output.style.cssText = "margin:0;padding:10px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;max-height:55vh";
@@ -161,6 +164,61 @@
     }, { once: true });
     return originalSend.apply(this, arguments);
   };
+
+
+  // Capture navigation and page changes: the upload result may be rendered after a reload.
+  function recordPageState(reason) {
+    const links = [...document.querySelectorAll("a[href]")].map(a => ({
+      text: (a.innerText || a.textContent || "").trim().slice(0, 160),
+      href: safeUrl(a.href)
+    })).filter(a => a.href && !a.href.startsWith("javascript:")).slice(0, 40);
+    add({ kind: "page-state", url: safeUrl(location.href), details: {
+      reason,
+      title: document.title,
+      links,
+      visibleText: (document.body?.innerText || "").trim().slice(0, 1200)
+    }});
+  }
+
+  const originalPushState = history.pushState;
+  history.pushState = function() {
+    const result = originalPushState.apply(this, arguments);
+    recordPageState("history.pushState");
+    return result;
+  };
+  const originalReplaceState = history.replaceState;
+  history.replaceState = function() {
+    const result = originalReplaceState.apply(this, arguments);
+    recordPageState("history.replaceState");
+    return result;
+  };
+  window.addEventListener("popstate", () => recordPageState("popstate"));
+  window.addEventListener("hashchange", () => recordPageState("hashchange"));
+  document.addEventListener("click", event => {
+    const a = event.target?.closest?.("a[href]");
+    if (a) add({ kind: "navigation-click", method: "GET", url: safeUrl(a.href), details: { text: (a.innerText || a.textContent || "").trim().slice(0, 200) } });
+  }, true);
+  document.addEventListener("submit", event => {
+    const form = event.target;
+    add({ kind: "form-submit", method: (form.method || "GET").toUpperCase(), url: safeUrl(form.action || location.href), details: { fields: [...new FormData(form).keys()] } });
+  }, true);
+  window.addEventListener("beforeunload", () => {
+    add({ kind: "page-unload", url: safeUrl(location.href), details: { destination: "document navigation or reload" } });
+  });
+  window.addEventListener("DOMContentLoaded", () => recordPageState("DOMContentLoaded"), { once: true });
+  window.addEventListener("load", () => recordPageState("load"), { once: true });
+  const pageObserver = new MutationObserver(() => {
+    if (document.body?.innerText?.match(/https?:\\/\\//i) || document.querySelector("a[href]")) {
+      recordPageState("DOM updated");
+      pageObserver.disconnect();
+    }
+  });
+  const observerStart = setInterval(() => {
+    if (document.body) {
+      pageObserver.observe(document.body, { childList: true, subtree: true });
+      clearInterval(observerStart);
+    }
+  }, 100);
 
   // sendBeacon metadata only; the browser does not expose its response.
   if (navigator.sendBeacon) {
