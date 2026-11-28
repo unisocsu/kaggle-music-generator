@@ -3,7 +3,7 @@
 Kaggle only performs anonymous GET requests to public Issues. GitHub Actions
 watches Kaggle logs and performs all authenticated GitHub writes.
 """
-import argparse, json, os, re, subprocess, sys, time, traceback, urllib.error, urllib.parse, urllib.request
+import argparse, json, os, re, shutil, subprocess, sys, time, traceback, urllib.error, urllib.parse, urllib.request
 import base64, hashlib
 from pathlib import Path
 
@@ -132,6 +132,26 @@ def download_reference_audio(url, issue_number):
     target = OUTPUT / f"reference-{issue_number}{suffix}"
     target.write_bytes(data)
     return target
+
+def convert_cover_to_wav(audio_path, issue_number):
+    """Normalize uploaded reference audio to a decoder-friendly PCM WAV file."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("Cover audio is M4A, but ffmpeg is not installed; install ffmpeg in the Kaggle setup before retrying.")
+    target = OUTPUT / f"cover-source-{issue_number}.wav"
+    command = [
+        ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(audio_path), "-vn", "-ac", "2", "-ar", "44100",
+        "-c:a", "pcm_s16le", str(target)
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=180)
+    if result.returncode != 0 or not target.is_file() or target.stat().st_size < 1024:
+        target.unlink(missing_ok=True)
+        detail = (result.stderr or result.stdout or "unknown ffmpeg error")[-2000:]
+        raise RuntimeError("Could not convert Cover source audio to PCM WAV: " + detail)
+    print(f"KAGGLE_COVER_CONVERTED:{issue_number}:{target.stat().st_size}", flush=True)
+    return target
+
 
 def server_synth_with_cover(payload, audio_path, timeout=180):
     """Submit ACE-Step cover request with the original song as the source `audio` part."""
@@ -305,7 +325,10 @@ def generate(job):
             cover_path = download_reference_audio(job["cover_url"], n)
         else:
             cover_path = download_magicode_cover(job["cover_url_encrypted"], n, job.get("cover_filename", "source.wav"))
-        synth_ticket, _ = server_synth_with_cover(make_request(job), cover_path)
+        # ACE-Step's bundled decoder may reject M4A containers; normalize every
+        # Cover upload to standard 44.1 kHz, stereo, 16-bit PCM WAV first.
+        wav_path = convert_cover_to_wav(cover_path, n)
+        synth_ticket, _ = server_synth_with_cover(make_request(job), wav_path)
     else:
         lm_ticket, _ = server_json("/lm", "POST", make_request(job))
         lm_id = lm_ticket.get("id")
