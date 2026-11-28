@@ -153,8 +153,15 @@ def server_synth_with_cover(payload, audio_path, timeout=180):
         headers={"Content-Type": "multipart/form-data; boundary=" + boundary,
                  "Content-Length": str(len(body)), "User-Agent": "kaggle-music-session"}
     )
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8")), response.headers
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8")), response.headers
+    except urllib.error.HTTPError as exc:
+        # Preserve the server's validation message; HTTPError alone hides the useful 400 response body.
+        detail = exc.read(8192).decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            f"ACE-Step /synth rejected cover request (HTTP {exc.code}): {detail[:4000]}"
+        ) from exc
 
 
 def server_synth_with_reference(payload, audio_path, timeout=120):
