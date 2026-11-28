@@ -134,7 +134,7 @@ def download_reference_audio(url, issue_number):
     return target
 
 def server_synth_with_cover(payload, audio_path, timeout=180):
-    """Submit ACE-Step cover request with the original song as src_audio."""
+    """Submit ACE-Step cover request with the original song as the source `audio` part."""
     boundary = "----AceStepCover" + __import__("secrets").token_hex(16)
     request_json = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     filename = audio_path.name.replace('"', "")
@@ -145,7 +145,7 @@ def server_synth_with_cover(payload, audio_path, timeout=180):
         "Content-Type: application/json\r\n\r\n"
     ).encode("utf-8") + request_json + (
         f"\r\n--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="src_audio"; filename="{filename}"\r\n'
+        f'Content-Disposition: form-data; name="audio"; filename="{filename}"\r\n'
         "Content-Type: application/octet-stream\r\n\r\n"
     ).encode("utf-8") + audio + f"\r\n--{boundary}--\r\n".encode("utf-8")
     req = urllib.request.Request(
