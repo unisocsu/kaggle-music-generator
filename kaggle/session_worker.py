@@ -133,14 +133,14 @@ def server_synth_with_cover(payload, audio_path, timeout=180):
     filename = audio_path.name.replace('"', "")
     audio = audio_path.read_bytes()
     body = (
-        f"--{boundary}\\r\\n"
-        'Content-Disposition: form-data; name="request"; filename="request.json"\\r\\n'
-        "Content-Type: application/json\\r\\n\\r\\n"
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="request"; filename="request.json"\r\n'
+        "Content-Type: application/json\r\n\r\n"
     ).encode("utf-8") + request_json + (
-        f"\\r\\n--{boundary}\\r\\n"
-        f'Content-Disposition: form-data; name="src_audio"; filename="{filename}"\\r\\n'
-        "Content-Type: application/octet-stream\\r\\n\\r\\n"
-    ).encode("utf-8") + audio + f"\\r\\n--{boundary}--\\r\\n".encode("utf-8")
+        f"\r\n--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="src_audio"; filename="{filename}"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode("utf-8") + audio + f"\r\n--{boundary}--\r\n".encode("utf-8")
     req = urllib.request.Request(
         SERVER + "/synth", data=body, method="POST",
         headers={"Content-Type": "multipart/form-data; boundary=" + boundary,
@@ -298,7 +298,7 @@ def generate(job):
     else:
         reference_path = None
         if job.get("reference_audio_url"):
-        reference_path = download_reference_audio(job["reference_audio_url"], n)
+            reference_path = download_reference_audio(job["reference_audio_url"], n)
         if reference_path:
             synth_ticket, _ = server_synth_with_reference(enriched, reference_path)
         else:
