@@ -511,11 +511,6 @@ def main():
 
 if __name__ == "__main__":
     main()
-()*+,;/?-._~"), ""))
-    req = urllib.request.Request(safe_url, headers={"User-Agent": "kaggle-music-session"})
-    with urllib.request.urlopen(req, timeout=120) as response: data = response.read(10 * 1024 * 1024 + 1)
-    if not 32 <= len(data) <= 10 * 1024 * 1024: raise ValueError("MIDI file must be between 32 bytes and 10MB")
-    target = OUTPUT / f"reference-{issue_number}.mid"; target.write_bytes(data); return target
 
 
 def convert_cover_to_wav(audio_path, issue_number):
