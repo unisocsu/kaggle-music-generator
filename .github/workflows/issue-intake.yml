@@ -30,9 +30,15 @@ jobs:
                   raw=body.split('```json',1)[1].split('```',1)[0].strip()
                   job=json.loads(raw)
                   assert job.get('schema_version') == 1
-                  assert job.get('type') == 'music_generation'
-                  assert isinstance(job.get('prompt'), str) and job['prompt'].strip()
-                  assert 30 <= int(job.get('duration_seconds',0)) <= 300
+                  assert job.get('type') in ('music_generation', 'hebrew_cover')
+                  if job['type'] == 'hebrew_cover':
+                      assert isinstance(job.get('lyrics'), str) and job['lyrics'].strip()
+                      prefix='https://raw.githubusercontent.com/unisocsu/kaggle-music-generator/main/reference-audio/hebrew-cover/'
+                      assert isinstance(job.get('source_audio_url'), str) and job['source_audio_url'].startswith(prefix)
+                      if job.get('midi_url'): assert job['midi_url'].startswith(prefix)
+                  else:
+                      assert isinstance(job.get('prompt'), str) and job['prompt'].strip()
+                      assert 30 <= int(job.get('duration_seconds',0)) <= 300
               else:
                   raise ValueError('Unknown request type')
           except Exception:

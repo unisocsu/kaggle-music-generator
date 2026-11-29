@@ -201,7 +201,8 @@ def publish(number, audio_path):
     if existing:
         return existing["browser_download_url"], release["html_url"]
     upload_url = release["upload_url"].split("{", 1)[0] + "?name=" + audio_path.name
-    asset = api("", "POST", raw=audio_path.read_bytes(), content_type="audio/mpeg", url=upload_url)
+    mime = "audio/wav" if audio_path.suffix.lower() == ".wav" else "audio/mpeg"
+    asset = api("", "POST", raw=audio_path.read_bytes(), content_type=mime, url=upload_url)
     return asset["browser_download_url"], release["html_url"]
 
 
@@ -225,7 +226,7 @@ def download_temp_and_publish(number, temp_url):
     if not match:
         raise ValueError("Rejected temporary upload URL: invalid file identifier")
     download_url = f"https://tempfile.org/{match.group(1)}/download"
-    target = Path(tempfile.gettempdir()) / f"song-{number}.mp3"
+    target = Path(tempfile.gettempdir()) / f"song-{number}.audio"
     total = 0
     try:
         with urlopen(Request(download_url, headers={"User-Agent": "actions-kaggle-session"}), timeout=300) as response:
@@ -240,10 +241,15 @@ def download_temp_and_publish(number, temp_url):
                     output.write(chunk)
         if total < 1024:
             raise RuntimeError(f"Temporary MP3 download was too small ({total} bytes)")
-        release_url, page_url = publish(number, target)
+        detected = "wav" if target.read_bytes()[:4] == b"RIFF" else "mp3"
+        final_target = target.with_suffix("." + detected)
+        target.rename(final_target)
+        release_url, page_url = publish(number, final_target)
         return release_url, page_url
     finally:
         target.unlink(missing_ok=True)
+        target.with_suffix(".wav").unlink(missing_ok=True)
+        target.with_suffix(".mp3").unlink(missing_ok=True)
 
 
 def main():
