@@ -140,7 +140,18 @@ def download_reference_midi(url, issue_number):
     if parsed.scheme != "https" or parsed.hostname != "raw.githubusercontent.com" or not parsed.path.startswith(prefix):
         raise ValueError("midi_url must point to this repository's Hebrew-cover uploads")
     if Path(parsed.path).suffix.lower() not in (".mid", ".midi"): raise ValueError("MIDI upload must use .mid or .midi")
-    safe_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, urllib.parse.quote(parsed.path, safe="/%:@!    safe_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, urllib.parse.quote(parsed.path, safe="/%:@!def convert_cover_to_wav(audio_path, issue_number):'()*+,;=-._~"), urllib.parse.quote(parsed.query, safe="=&%:@!'()*+,;=-._~"), urllib.parse.quote(parsed.query, safe="=&%:@!
+    safe_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, urllib.parse.quote(parsed.path, safe="/%:@!$&'()*+,;=-._~"), urllib.parse.quote(parsed.query, safe="=&%:@!$'()*+,;/?-._~"), ""))
+    req = urllib.request.Request(safe_url, headers={"User-Agent": "kaggle-music-session"})
+    with urllib.request.urlopen(req, timeout=120) as response:
+        data = response.read(10 * 1024 * 1024 + 1)
+    if not 128 <= len(data) <= 10 * 1024 * 1024:
+        raise ValueError("MIDI file must be between 128 bytes and 10MB")
+    target = OUTPUT / f"reference-{issue_number}{Path(parsed.path).suffix.lower()}"
+    target.write_bytes(data)
+    return target
+
+
+def convert_cover_to_wav(audio_path, issue_number):
     """Normalize uploaded reference audio to a decoder-friendly PCM WAV file."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
