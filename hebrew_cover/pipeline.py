@@ -41,10 +41,11 @@ def _atomic_json(path: Path, data: dict) -> None:
 
 def separate_vocals(audio_path: Path, cache: Path, key: str, device: str = "cuda") -> tuple[Path, Path]:
     """Demucs two-stem separation. Returns (vocals, accompaniment)."""
-    cached = _cached(cache, "separation", key)
-    if cached and (cached / "vocals.wav").exists() and (cached / "no_vocals.wav").exists():
-        return cached / "vocals.wav", cached / "no_vocals.wav"
     out = cache / f"separation-{key}"
+    stem_dir = out / "htdemucs" / audio_path.stem
+    vocals, accompaniment = stem_dir / "vocals.wav", stem_dir / "no_vocals.wav"
+    if vocals.exists() and accompaniment.exists():
+        return vocals, accompaniment
     out.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, "-m", "demucs", "-n", "htdemucs", "--two-stems", "vocals",
            "-d", device, "-o", str(out), str(audio_path)]
@@ -168,7 +169,7 @@ def _syllable_chunks(text: str) -> list[str]:
 
 
 def align_tts_to_notes(tts_path: Path, text_info: dict, f0_npz: Path, cache: Path, key: str) -> tuple[Path, Path]:
-    """Time-stretch the TTS waveform to F0-derived note spans, preserving its pitch."""
+    """Place stretched TTS syllable chunks at the original song's note times."""
     out = cache / f"aligned-{key}.wav"
     events_file = cache / f"events-{key}.json"
     if out.exists() and events_file.exists():
@@ -178,57 +179,63 @@ def align_tts_to_notes(tts_path: Path, text_info: dict, f0_npz: Path, cache: Pat
     active = f0 > 0
     if not active.any():
         raise RuntimeError("No voiced F0 was detected; supply MIDI or inspect the separated vocal.")
-    # Group adjacent voiced frames with near-identical MIDI pitch into note events.
     midi = np.zeros(len(f0), dtype=int)
     midi[active] = np.rint(librosa.hz_to_midi(f0[active])).astype(int)
     events = []
     start = None
     last = None
-    for i, (t, m) in enumerate(zip(times, midi)):
-        if m == 0:
-            if start is not None and i - start >= 4:
-                events.append({"start": float(times[start]), "end": float(t), "midi": int(last)})
-            start = last = None
-            continue
-        if start is None:
+    frame_step = float(times[1] - times[0]) if len(times) > 1 else 0.01
+    for i, m in enumerate(midi):
+        if m == 0 or (start is not None and int(m) != last):
+            if start is not None and i - start >= 3:
+                events.append({"start": float(times[start]), "end": float(times[i-1] + frame_step), "midi": int(last)})
+            start = None
+            last = None
+        if m != 0 and start is None:
             start, last = i, int(m)
-        elif int(m) != last:
-            if i - start >= 4:
-                events.append({"start": float(times[start]), "end": float(t), "midi": int(last)})
-            start, last = i, int(m)
-    if start is not None and len(times) - start >= 4:
-        events.append({"start": float(times[start]), "end": float(times[-1] + (times[1]-times[0])), "midi": int(last)})
+    if start is not None and len(times) - start >= 3:
+        events.append({"start": float(times[start]), "end": float(times[-1] + frame_step), "midi": int(last)})
     if not events:
         raise RuntimeError("F0 track had no stable note events")
     chunks = _syllable_chunks(text_info["spoken_text"])
-    # Allocate syllables over note durations, proportionally; manual event JSON can replace this file.
-    durations = np.array([max(0.08, e["end"] - e["start"]) for e in events])
-    edges = np.linspace(0, len(chunks), len(events) + 1)
-    assigned = []
-    for i, ev in enumerate(events):
-        a, b = int(round(edges[i])), int(round(edges[i+1]))
-        assigned.append({**ev, "syllables": chunks[a:b] or [chunks[min(a, len(chunks)-1)]]})
     y, source_sr = sf.read(tts_path, dtype="float32")
-    if y.ndim == 2: y = y.mean(axis=1)
-    pieces = []
-    # Evenly divide the generated speech into syllable-sized source slices.
+    if y.ndim == 2:
+        y = y.mean(axis=1)
     source_edges = np.linspace(0, len(y), len(chunks) + 1).astype(int)
     chunk_audio = [y[source_edges[i]:source_edges[i+1]] for i in range(len(chunks))]
-    cursor = 0
-    for ev in assigned:
+    boundaries = np.rint(np.linspace(0, len(chunks), len(events) + 1)).astype(int)
+    song_duration = float(times[-1] + frame_step)
+    output = np.zeros(int(np.ceil(song_duration * source_sr)), dtype=np.float32)
+    assigned = []
+    for i, ev in enumerate(events):
+        a, b = int(boundaries[i]), int(boundaries[i+1])
+        if b <= a:
+            a = min(i, len(chunks)-1)
+            b = a + 1
+        source_segment = np.concatenate(chunk_audio[a:b])
+        if len(source_segment) < 64:
+            source_segment = np.pad(source_segment, (0, 64-len(source_segment)))
         target_n = max(1, int((ev["end"] - ev["start"]) * source_sr))
-        ids = [chunks.index(s) for s in ev["syllables"] if s in chunks]
-        segment = np.concatenate([chunk_audio[j] for j in ids]) if ids else np.zeros(1, dtype=np.float32)
-        if len(segment) < 32: segment = np.pad(segment, (0, 32-len(segment)))
-        rate = len(segment) / target_n
-        stretched = librosa.effects.time_stretch(segment, rate=max(0.25, min(4.0, rate)))
-        if len(stretched) > target_n: stretched = stretched[:target_n]
-        elif len(stretched) < target_n: stretched = np.pad(stretched, (0, target_n-len(stretched)))
-        pieces.append(stretched.astype(np.float32))
-        cursor += target_n
-    aligned = np.concatenate(pieces)
-    sf.write(out, aligned, source_sr, subtype="PCM_16")
-    _atomic_json(events_file, {"events": assigned, "alignment": "approximate; review by ear"})
+        rate = len(source_segment) / target_n
+        stretched = librosa.effects.time_stretch(source_segment, rate=max(0.25, min(4.0, rate)))
+        if len(stretched) > target_n:
+            stretched = stretched[:target_n]
+        elif len(stretched) < target_n:
+            stretched = np.pad(stretched, (0, target_n-len(stretched)))
+        pos = max(0, int(ev["start"] * source_sr))
+        end_pos = min(len(output), pos + len(stretched))
+        if end_pos > pos:
+            output[pos:end_pos] += stretched[:end_pos-pos]
+        assigned.append({**ev, "syllables": chunks[a:b]})
+    peak = float(np.max(np.abs(output))) if output.size else 0
+    if peak > 0.98:
+        output *= 0.98 / peak
+    sf.write(out, output, source_sr, subtype="PCM_16")
+    _atomic_json(events_file, {
+        "events": assigned,
+        "alignment": "approximate; equal-duration TTS slicing and note-time placement",
+        "warning": "Review aligned WAV and edit syllable-to-note assignments for accurate alignment."
+    })
     return out, events_file
 
 
