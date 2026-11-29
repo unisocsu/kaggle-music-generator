@@ -1,0 +1,10 @@
+# Install into the Kaggle notebook environment after ACE-Step setup.
+# Do not pin torch: use the CUDA build already provided by Kaggle.
+demucs>=4.0.1,<5
+librosa>=0.10.2,<0.12
+soundfile>=0.12.1,<0.14
+matplotlib>=3.8,<4
+transformers>=4.44,<5
+huggingface_hub>=0.24,<1
+safetensors>=0.4
+pyworld>=0.3.4,<0.5
